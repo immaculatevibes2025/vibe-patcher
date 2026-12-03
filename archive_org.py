@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 RHN_DUMP = "https://archive.org/download/romhacking.net-20240801/rhdn_20240801.zip"
 LOGIN_URL = "https://archive.org/services/xauthn/?op=login"
-HEADERS = {"User-Agent": "VibePatcher/1.0 (+https://github.com/immaculatevibes2025)"}
+HEADERS = {"User-Agent": "VibePatcher/1.0"}
 
 CREDS = {}  # {"access", "secret", "cookies", "user"} - set by the app from its settings
 

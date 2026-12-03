@@ -10,8 +10,34 @@ Vibe Patcher is a Windows app for finding and applying ROM hacks, fan translatio
 and MSU-1 packs. Pick a game from its cover art, see what patches exist for it, and
 patch your own ROM without hunting through forums or juggling separate patching tools.
 
-Supported consoles: **NES, SNES, N64, Game Boy, Game Boy Color, Game Boy Advance, DS,
-Master System, Genesis / Mega Drive and Game Gear.**
+Supported consoles: **NES, SNES, N64, GameCube, Game Boy, Game Boy Color, Game Boy
+Advance, DS, Master System, Genesis / Mega Drive / 32X, Game Gear, Sega CD, Saturn,
+Dreamcast, PlayStation, PlayStation 2 and PSP.**
+
+## New in 1.1
+
+- **Seven more consoles:** Sega CD, Saturn, Dreamcast, PlayStation, PlayStation 2,
+  GameCube and PSP, each with its full game list and cover art. Their tabs sit on a
+  second row, and you can drag any console tab along a row or between the two rows.
+- **Disc games are scanned too:** .cue (BIN/CUE), .chd, .iso, .gdi, .cdi, .cso, .pbp
+  and .rvz, plus .zip / .7z holding them.
+- **Patch disc games.** BIN/CUE, GDI, ISO, CHD and CSO all work (CHD and CSO are
+  unpacked with the bundled chdman and maxcso first). BIN/CUE and GDI games get a new
+  .cue / .gdi for the patched set.
+- **PPF patches**, the usual format for PlayStation translations, alongside IPS, UPS,
+  BPS and xdelta.
+- **Right-click any game > Apply Patch to ROM…** to patch it with a file you already
+  have, on every console.
+- **Console Folders** (Settings): your game library folder for each console. Vibe
+  Patcher scans them to show the games you own, and patched ROMs are saved next to the
+  original game.
+- **New filter: Only Show Games I Own**, just the original games, without their hacks.
+  The existing filter that includes the hacks is still there.
+- **History** lists every ROM you've patched, newest first.
+- Bigger scrollbar arrows, which also scroll a whole row of covers per click.
+- Fix: applying a patch file that's sitting on its own (not in a zip) no longer
+  touches any other archives in the same folder or drive. Zipped patches are unpacked
+  to a temporary folder, and only their patch files come out.
 
 ## What it does
 
@@ -19,8 +45,9 @@ Master System, Genesis / Mega Drive and Game Gear.**
   several sources, including RetroAchievements' patch collection, GitHub,
   RomhackPlaza, Hackdex, PokéCommunity and a full archive of romhacking.net up to
   August 2024.
-- **Patches in one click.** IPS, UPS, BPS and xdelta are all built in. Zips and
-  other archives are unpacked automatically, and your original ROM is never touched.
+- **Patches in one click.** IPS, UPS, BPS, xdelta and PPF are all built in, for
+  cartridge ROMs and disc images alike. Zips and other archives are unpacked
+  automatically, and your original ROM is never touched.
 - **Checks ROM compatibility.** Before you patch, Vibe Patcher checks whether your ROM
   is the version the hack was made for (region, revision and checksum) and warns you
   if it isn't, e.g. when a hack needs the US v1.1 ROM and you have the European one.
@@ -99,5 +126,4 @@ right to use the ROMs and patches where you live.
 
 ---
 
-Made by [immaculatevibes2025](https://github.com/immaculatevibes2025), with help from
-Claude.
+Created by immaculatevibes2025, with help from Claude.

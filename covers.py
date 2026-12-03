@@ -29,6 +29,14 @@ PLATFORMS = {
     "genesis": ["Sega Genesis", "Sega 32X"],
     "n64": ["Nintendo 64"],
     "gg": ["Sega Game Gear"],
+    # disc consoles
+    "segacd": ["Sega CD", "Sega CD 32X"],
+    "saturn": ["Sega Saturn"],
+    "dc": ["Sega Dreamcast"],
+    "ps1": ["Sony Playstation"],
+    "ps2": ["Sony Playstation 2"],
+    "gcn": ["Nintendo GameCube"],
+    "psp": ["Sony PSP"],
 }
 COVER_DIR = os.path.join(CACHE_DIR, "covers")
 REGION_PREF = ["North America", "United States", "World", None, "Europe", "Japan"]

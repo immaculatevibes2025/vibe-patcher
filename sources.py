@@ -1131,122 +1131,6 @@ def list_hackdex_files(entry):
     return files
 
 
-# ---------------- PokéHarbor (Pokémon ROM hack blog, WordPress) ----------------
-# robots.txt allows everything but the admin pages. Posts are tagged by console (gba /
-# nds-roms / gbc) and usually by base game (pokemon-fire-red, emerald-hacks...); the list
-# comes from WordPress' public post API, refreshed weekly. PokéHarbor's downloads are
-# pre-patched ROMs, which Vibe Patcher never downloads: it's used as a catalogue (names,
-# descriptions, base games), with links to a hack's official page when the post has one.
-
-PH_API = "https://www.pokeharbor.com/wp-json/wp/v2/"
-PH_CACHE = os.path.join(CACHE_DIR, "pokeharbor2.json")
-PH_PLATFORM = {"gba": "gba", "nds-roms": "nds", "gbc": "gbc"}
-PH_BASE = {"pokemon-fire-red": "FireRed", "emerald-hacks": "Emerald", "crystal-hacks": "Crystal",
-           "ruby-hacks": "Ruby", "hgss-nds-roms": "HeartGold", "b-w2": "Black 2",
-           "b-w": "Black", "dpp": "Platinum", "red": "Red", "yellow": "Yellow"}
-PH_SKIP = {"rpgxp", "cheats", "guides", "news", "top5s", "randomizers", "documentation",
-           "emulators", "pokemon-go", "unity", "unreal-engine", "anime", "pokemon-locations"}
-_ph = None
-
-
-def pokeharbor_index(force=False):
-    """[{title, url, platform, base, modified}] for PokéHarbor's ROM hack posts."""
-    global _ph
-    if _ph is not None and not force:
-        return _ph
-    data = None
-    try:
-        if not force and time.time() - os.path.getmtime(PH_CACHE) < 7 * 86400:
-            with open(PH_CACHE, encoding="utf-8") as f:
-                data = json.load(f)
-    except (OSError, ValueError):
-        pass
-    if data is None:
-        import html as htmllib
-        cats = {}
-        for page in range(1, 5):
-            r = requests.get(PH_API + "categories", headers=BROWSER_HEADERS, timeout=60,
-                             params={"per_page": 100, "page": page, "_fields": "id,slug"})
-            if not r.ok or not r.json():
-                break
-            cats.update({c["id"]: c["slug"] for c in r.json()})
-        data = []
-        for page in range(1, 40):
-            r = requests.get(PH_API + "posts", headers=BROWSER_HEADERS, timeout=60,
-                             params={"per_page": 100, "page": page,
-                                     "_fields": "title,link,categories,modified,date"})
-            if not r.ok:
-                break
-            posts = r.json()
-            for p in posts:
-                slugs = {cats.get(c, "") for c in p.get("categories", [])}
-                plat = next((PH_PLATFORM[x] for x in slugs if x in PH_PLATFORM), None)
-                if not plat or slugs & PH_SKIP:
-                    continue
-                title = htmllib.unescape(p["title"]["rendered"]).strip()
-                base = next((PH_BASE[x] for x in slugs if x in PH_BASE), None) or \
-                    _pc_guess_base(title)
-                data.append({"title": title, "url": p["link"], "platform": plat,
-                             "base": base or "", "modified": p.get("modified", "")[:10],
-                             "date": p.get("date", "")[:10]})
-            if len(posts) < 100:
-                break
-        os.makedirs(CACHE_DIR, exist_ok=True)
-        with open(PH_CACHE, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
-    _ph = data
-    return data
-
-
-def search_pokeharbor(game_name, platform="gba"):
-    if "pokemon" not in _norm(game_name) and "pokmon" not in game_name.lower():
-        return []
-    out = []
-    for e in pokeharbor_index():
-        if e["base"] and _pc_matches(e["base"], game_name):
-            out.append({"source": "PokéHarbor", "title": e["title"], "url": e["url"],
-                        "category": "hack",
-                        "desc": f"{e['base']} hack listed on PokéHarbor (updated "
-                                f"{e['modified']}). PokéHarbor only offers pre-patched ROMs, so "
-                                "Vibe Patcher links the hack's own page or searches for its "
-                                "patch."})
-    return out
-
-
-_ph_pages = {}
-
-
-def _ph_content(url):
-    if url not in _ph_pages:
-        r = requests.get(url, headers=BROWSER_HEADERS, timeout=30)
-        r.raise_for_status()
-        soup = BeautifulSoup(r.text, "html.parser")
-        _ph_pages[url] = soup.select_one(".entry-content") or soup
-    return _ph_pages[url]
-
-
-OFFICIAL = re.compile(r"pokecommunity\.com/threads/|github\.com/[^/]+/[^/#?]+|"
-                      r"whackahack\.com|reddit\.com/r/[^/]+/comments/|romhackplaza\.org/|"
-                      r"romhacking\.net/hacks/", re.I)
-
-
-def list_pokeharbor_files(entry):
-    """The hack's official pages linked in the post (its author's PokéCommunity thread,
-    GitHub, Reddit post...), and a web search for its patch - never PokéHarbor's own
-    downloads, which are pre-patched ROMs."""
-    files, seen = [], set()
-    for a in _ph_content(entry["url"]).find_all("a", href=True):
-        href = a["href"].split("#")[0]
-        if OFFICIAL.search(href) and href not in seen:
-            seen.add(href)
-            host = re.sub(r"^www\.", "", href.split("/")[2])
-            files.append({"name": f"Open its page on {host}", "url": href, "browser": True})
-    q = requests.utils.quote(f'"{entry["title"]}" patch bps OR ips OR ups')
-    files.append({"name": "Search the web for its patch", "browser": True,
-                  "url": f"https://www.google.com/search?q={q}"})
-    return files
-
-
 # ---------------- PokéCommunity (Completed ROM Hacks Showcase) ----------------
 # Thread titles carry the base game ("FireRed hack: Pokémon Gaia"). The full list ships
 # in assets/pokecommunity.json (tools/build_pokecommunity_index.py); the newest pages
@@ -1548,7 +1432,9 @@ def list_curated_files(entry):
 RA_API = "https://retroachievements.org/API/API_GetGameList.php"
 RA_CONSOLE = {"snes": 3, "gba": 5, "nes": 7, "gb": 4, "gbc": 6, "nds": 18, "sms": 11,
               "genesis": [1, 10],  # Genesis tab: Mega Drive + 32X
-              "n64": 2, "gg": 15}
+              "n64": 2, "gg": 15,
+              "segacd": 9, "saturn": 39, "dc": 40, "ps1": 12, "ps2": 21, "gcn": 16,
+              "psp": 41}
 RA_KEY = ""  # set from Settings
 
 
@@ -1655,7 +1541,7 @@ def search_all(game_name, platform="snes"):
     return order_results(_archive_last_resort(results)), errors
 
 
-SOURCE_ORDER = ["RAPatches", "GitHub", "RomhackPlaza", "Hackdex", "PokéCommunity", "PokéHarbor", "Romhacking.net", "Website", "Zeldix", "archive.org"]
+SOURCE_ORDER = ["RAPatches", "GitHub", "RomhackPlaza", "Hackdex", "PokéCommunity", "Romhacking.net", "Website", "Zeldix", "archive.org"]
 
 
 def order_results(results):
@@ -1829,9 +1715,6 @@ def fetch_description(entry):
         if not full:  # the bundled list has no descriptions: read the hack's page
             full = (_safe_hd(entry["url"]) or {}).get("desc", "")
         text = f"{entry['desc']}\n\n{full}".strip()
-    elif src == "PokéHarbor":
-        content = _ph_content(entry["url"])
-        text = content.get_text("\n", strip=True)[:6000] or text
     elif src == "PokéCommunity":
         post = _pc_first_post(entry["url"])
         text = post.get_text("\n", strip=True)[:6000] or text
@@ -1872,8 +1755,7 @@ def list_files(entry):
             "Zeldix": list_zeldix_files, "Romhacking.net": list_rhn_files,
             "RomhackPlaza": list_plaza_files, "Website": list_curated_files,
             "romhack.ing": list_romhack_ing, "PokéCommunity": list_pc_files,
-            "RAPatches": list_rapatches_files, "PokéHarbor": list_pokeharbor_files,
-            "Hackdex": list_hackdex_files,
+            "RAPatches": list_rapatches_files, "Hackdex": list_hackdex_files,
             "Web search": lambda e: [{"name": "Open the search in your browser",
                                       "url": e["url"], "browser": True}],
             "RetroAchievements": list_ra_files}[entry["source"]](entry)
@@ -1981,7 +1863,7 @@ def download(file_info, game_name, download_dir=None, progress=lambda *a: None):
         if "text/html" in r.headers.get("Content-Type", ""):
             raise RuntimeError("That link is a web page, not a file (it may be private "
                                "or need a login). Try opening it in your browser.")
-        name = os.path.basename(file_info["name"])
+        name = os.path.basename(file_info.get("full_name") or file_info["name"])
         cd = r.headers.get("Content-Disposition", "")
         m = re.search(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)", cd)
         if m:
@@ -2008,37 +1890,55 @@ def _safe_target(dest, member):
     return target
 
 
-def extract_patches(path, everything=False):
+def extract_patches(path, everything=False, into=None):
     """Extract a download, then any archives inside it (a .zip inside a .rar, etc.),
-    up to 3 levels deep. Returns (patch_files, folder)."""
-    found, dest = _extract_once(path, everything)
+    up to 3 levels deep. Returns (patch_files, folder). into: the (new, empty) folder to
+    extract into - else a new folder next to the archive.
+
+    Only ever looks inside the folder it extracted to: a patch file passed directly is
+    returned as it is, and nothing around it is opened, extracted or deleted."""
+    if path.lower().endswith(PATCH_EXTS):
+        return [path], os.path.dirname(path)
+    found, dest = _extract_once(path, everything, into=into)
+    if not dest:
+        return found, os.path.dirname(path)
+    root = os.path.realpath(dest)
     for _level in range(3):
         nested = [os.path.join(r, f) for r, _d, fs in os.walk(dest) for f in fs
-                  if f.lower().endswith(ARCHIVE_EXTS)] if os.path.isdir(dest) else []
+                  if f.lower().endswith(ARCHIVE_EXTS)]
         if not nested:
             break
         for arc in nested:
+            if not os.path.realpath(arc).startswith(root + os.sep):
+                continue  # never anything outside our own extraction folder
             try:
                 more, _sub = _extract_once(arc, everything, inner=True)
                 found += more
             except Exception:
                 log.warning("Couldn't open the archive inside the download: %s", arc)
             if os.path.exists(arc):
-                os.remove(arc)  # unpacked (or unreadable) - don't loop on it
+                os.remove(arc)  # our extracted copy, unpacked - don't loop on it
     if not found and getattr(_extract_once, "program", False):
         raise RuntimeError("That download is a program (a romhacking tool or PC "
                            "build), not a patch for your ROM.")
     return found, dest
 
 
-def _extract_once(path, everything=False, inner=False):
+def _extract_once(path, everything=False, inner=False, into=None):
     """Extract a download. Normally only patch files and readmes are kept; with
     everything=True (MSU-1 packs) all files except ROM images are kept.
-    Returns (patch_files, folder)."""
+    Returns (patch_files, folder) - folder is None when nothing was extracted."""
     low = path.lower()
     if low.endswith(PATCH_EXTS):
-        return [path], os.path.dirname(path)
-    dest = os.path.splitext(path)[0]
+        return [path], None
+    if not low.endswith(ARCHIVE_EXTS):
+        return [], None  # e.g. a readme; nothing to extract
+    dest = into or os.path.splitext(path)[0]
+    if not into and os.path.exists(dest) and os.listdir(dest):
+        n = 2  # a folder of that name already has things in it: use a new one
+        while os.path.exists(f"{dest} ({n})"):
+            n += 1
+        dest = f"{dest} ({n})"
     os.makedirs(dest, exist_ok=True)
     keep = lambda n: (not n.endswith(ROM_EXTS)) and (
         everything or n.endswith(PATCH_EXTS + ARCHIVE_EXTS + (".txt", ".md", ".nfo")))
@@ -2069,11 +1969,8 @@ def _extract_once(path, everything=False, inner=False):
             except Exception:
                 raise RuntimeError(f"The download looks damaged or incomplete ({e}). "
                                    "Try downloading it again.")
-    elif low.endswith((".7z", ".rar")):
-        # Windows 10/11's built-in tar reads both (7-Zip / WinRAR as fallbacks)
+    else:  # .7z / .rar: Windows 10/11's built-in tar reads both (7-Zip / WinRAR as fallbacks)
         found = _extract_rar(path, dest, keep, everything)
-    else:
-        return [], os.path.dirname(path)  # e.g. a readme; nothing to extract
     if not inner:
         _extract_once.program = False
     if not found and low.endswith(".zip") and not inner:

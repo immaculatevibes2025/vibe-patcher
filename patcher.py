@@ -1,4 +1,4 @@
-"""Pure-Python IPS / UPS / BPS patch appliers, plus SNES header helpers."""
+"""Pure-Python IPS / UPS / BPS / PPF patch appliers, plus SNES header helpers."""
 import os
 import shutil
 import subprocess
@@ -168,7 +168,81 @@ def apply_xdelta(rom: bytes, patch: bytes) -> bytes:
         return open(out, "rb").read()
 
 
-PATCH_EXTS = (".ips", ".ups", ".bps", ".xdelta", ".vcdiff")
+# ---------- PPF (PlayStation Patch Format, versions 1-3) ----------
+
+def ppf_records(patch: bytes):
+    """(offset, data) changes in a PPF patch."""
+    magic = patch[:5]
+    undo = False
+    if magic == b"PPF10":
+        pos, off_size = 56, 4
+    elif magic == b"PPF20":
+        pos, off_size = 56 + 4 + 1024, 4  # + file size + the 1 KB block check
+    elif magic == b"PPF30":
+        block_check, undo = patch[57], bool(patch[58])
+        pos, off_size = 60 + (1024 if block_check else 0), 8
+    else:
+        raise PatchError("Not a PPF file")
+    end = patch.find(b"@BEGIN_FILE_ID.DIZ")
+    end = len(patch) if end < 0 else end
+    while pos < end:
+        if pos + off_size + 1 > end:
+            raise PatchError("Truncated PPF file")
+        off = int.from_bytes(patch[pos:pos + off_size], "little")
+        pos += off_size
+        n = patch[pos]
+        pos += 1
+        yield off, patch[pos:pos + n]
+        pos += n * (2 if undo else 1)  # skip the undo bytes
+
+
+def apply_ppf(rom: bytes, patch: bytes) -> bytes:
+    out = bytearray(rom)
+    for off, data in ppf_records(patch):
+        if off + len(data) > len(out):
+            out.extend(b"\x00" * (off + len(data) - len(out)))
+        out[off:off + len(data)] = data
+    return bytes(out)
+
+
+def ips_records(patch: bytes):
+    """(offset, data) changes in an IPS patch, then (truncate_to, None) if it has one."""
+    if patch[:5] != b"PATCH":
+        raise PatchError("Not an IPS file")
+    i = 5
+    while True:
+        if i + 3 > len(patch):
+            raise PatchError("Truncated IPS file")
+        if patch[i:i + 3] == b"EOF":
+            if i + 6 <= len(patch):
+                yield int.from_bytes(patch[i + 3:i + 6], "big"), None
+            return
+        off = int.from_bytes(patch[i:i + 3], "big")
+        size = int.from_bytes(patch[i + 3:i + 5], "big")
+        i += 5
+        if size == 0:  # RLE record
+            yield off, patch[i + 2:i + 3] * int.from_bytes(patch[i:i + 2], "big")
+            i += 3
+        else:
+            yield off, patch[i:i + size]
+            i += size
+
+
+def patch_in_place(path: str, patch_path: str):
+    """Apply an IPS / PPF patch straight into a (copied) file - for disc images too big
+    to hold in memory. Other patch types need the whole file: see apply_patch_file."""
+    patch = open(patch_path, "rb").read()
+    records = ppf_records(patch) if patch_path.lower().endswith(".ppf") else ips_records(patch)
+    with open(path, "r+b") as f:
+        for off, data in records:
+            if data is None:
+                f.truncate(off)
+            else:
+                f.seek(off)
+                f.write(data)
+
+
+PATCH_EXTS = (".ips", ".ups", ".bps", ".xdelta", ".vcdiff", ".ppf")
 
 
 N64_V64 = b"\x37\x80\x40\x12"  # byte-swapped (.v64)
@@ -200,7 +274,7 @@ def apply_patch_file(rom_path: str, patch_path: str, out_path: str) -> str:
     rom, note = to_z64(rom)
     patch = open(patch_path, "rb").read()
     fn = {"ips": apply_ips, "ups": apply_ups, "bps": apply_bps,
-          "xdelta": apply_xdelta, "vcdiff": apply_xdelta}.get(ext)
+          "xdelta": apply_xdelta, "vcdiff": apply_xdelta, "ppf": apply_ppf}.get(ext)
     if not fn:
         raise PatchError(f"Unsupported patch type: .{ext}")
     try:

@@ -45,7 +45,7 @@ def _setup_log():
 log = _setup_log()
 
 ASSETS =os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
-APP_VERSION = "1.0"
+APP_VERSION = "1.1"
 TILE_W, TILE_H = 132, 180
 CATEGORIES = [("hack", "Rom Hacks"), ("translation", "Translations"), ("msu1", "MSU-1"),
               ("pokemon", "Pokémon"), ("retro", "RetroAchievements"),
@@ -81,6 +81,21 @@ CONSOLES = {
     "gg": {"label": "Game Gear", "name": "Game Gear", "patterns": "*.gg",
            "exts": (".gg",), "out": ".gg", "tabs": ("hack", "translation", "retro", "archive")},
 }
+# disc consoles: matched by name when scanned; patched with discpatch (no patch sources
+# search them yet).
+for _k, _label, _name in (("segacd", "Sega CD", "Sega CD"), ("saturn", "Saturn", "Sega Saturn"),
+                          ("dc", "Dreamcast", "Sega Dreamcast"), ("ps1", "PS1", "PlayStation"),
+                          ("ps2", "PS2", "PlayStation 2"), ("gcn", "GameCube", "GameCube"),
+                          ("psp", "PSP", "PlayStation Portable")):
+    CONSOLES[_k] = {"label": _label, "name": _name, "exts": (), "out": "",
+                    "patterns": "*.cue *.chd *.iso *.gdi *.cso *.bin *.img *.pbp *.cdi",
+                    "tabs": ("hack", "translation"), "disc": True}
+# default console tabs: two rows (the user can drag tabs along a row or between rows)
+CONSOLE_ROWS = [["nes", "snes", "n64", "gcn", "gb", "gbc", "gba", "nds", "sms"],
+                ["genesis", "gg", "segacd", "saturn", "dc", "ps1", "ps2", "psp"]]
+LAYOUT_KEY = "console_layout2"  # renamed when the default changes: everyone gets the new one
+# consoles with ROMs to scan, identify and patch
+PATCH_CONSOLES = [p for p in CONSOLES if not CONSOLES[p].get("disc")]
 # console tabs left to right until the user drags them into another order
 DEFAULT_CONSOLE_ORDER = ["nes", "snes", "n64", "gb", "gbc", "gba", "nds", "sms", "genesis",
                          "gg"]
@@ -337,6 +352,8 @@ class App(tk.Tk):
         self._tags, self._patch_cache = {}, {}
         self.results, self.files = [], []
         self.shown_results = []
+        if self.platform not in CONSOLES:
+            self.platform = "snes"
         self.category = "hack"
         sources.GITHUB_TOKEN = self.settings.get("github_token", "")
         sources.RA_KEY = self.settings.get("ra_key", "")
@@ -386,6 +403,10 @@ class App(tk.Tk):
         self.filter_menu.add_checkbutton(label="Only Show Rom Hacks", variable=self.hacks_only,
                                          command=self.set_hacks_only)
         self.show_hidden = tk.BooleanVar(value=self.settings.get("show_hidden", False))
+        self.owned_exact = tk.BooleanVar(value=self.settings.get("owned_exact", False))
+        self.filter_menu.add_checkbutton(label="Only Show Games I Own",
+                                         variable=self.owned_exact,
+                                         command=lambda: self.set_owned_only("exact"))
         self.filter_menu.add_checkbutton(label="Only Show Games I Own (And Their Hacks)",
                                          variable=self.owned_only,
                                          command=self.set_owned_only)
@@ -404,26 +425,24 @@ class App(tk.Tk):
         ent.pack(side="right", padx=10)
         ttk.Label(top, text="Search Games", style="Search.TLabel").pack(side="right")
 
-        consoles = ttk.Frame(self, style="Panel.TFrame", padding=(14, 0, 14, 6))
-        consoles.pack(fill="x")
-        self.platform_btns, self.platform_icons = {}, {}
+        # two rows of console tabs; any tab can be dragged along its row or to the other one
+        self.platform_btns, self.platform_icons, self.btn_row = {}, {}, {}
         isz = int(22 * self.k)
-        self.consoles_row = consoles
-        order = [p for p in self.settings.get("console_order", []) if p in CONSOLES]
-        order += [p for p in DEFAULT_CONSOLE_ORDER if p not in order]
-        for p in order:
-            info = CONSOLES[p]
+        for p in CONSOLES:
             icon = Image.open(os.path.join(ASSETS, f"icon_{p}.png")).resize((isz, isz),
                                                                              Image.LANCZOS)
             self.platform_icons[p] = ImageTk.PhotoImage(icon)
-            b = tk.Label(consoles, text=" " + info["label"], image=self.platform_icons[p],
-                         compound="left", padx=int(14 * self.k), pady=int(5 * self.k),
-                         cursor="hand2")
-            b.pack(side="left", padx=(0, 6))
-            b.bind("<ButtonPress-1>", lambda e, k=p: self._tab_press(e, k))
-            b.bind("<B1-Motion>", self._tab_drag)
-            b.bind("<ButtonRelease-1>", self._tab_release)
-            self.platform_btns[p] = b
+        self.console_rows, self.drop_marks = [], {}
+        for _ in CONSOLE_ROWS:
+            row = ttk.Frame(self, style="Panel.TFrame", padding=(14, 0, 14, 6))
+            row.pack(fill="x")
+            self.console_rows.append(row)
+            # the bar showing where a dragged tab will land (packed only while dragging)
+            self.drop_marks[row] = tk.Frame(row, width=max(3, int(3 * self.k)),
+                                            bg=THEMES[self.settings.get("theme", "dark")]
+                                            ["pick"])
+        self.consoles_row = self.console_rows[0]
+        self._build_console_tabs(self._console_layout())
 
         tabs = ttk.Frame(self, style="Panel.TFrame", padding=(14, 0))
         tabs.pack(fill="x")
@@ -702,7 +721,7 @@ class App(tk.Tk):
               foreground=[("readonly", c["fg"])])
         # bigger scrollbar arrows, easier to click
         s.configure("Vertical.TScrollbar", background=c["card"], arrowcolor=c["fg"],
-                    arrowsize=int(13 * self.k))
+                    arrowsize=int(20 * self.k))
         s.configure("Horizontal.TScrollbar", background=c["card"], arrowcolor=c["fg"],
                     arrowsize=int(13 * self.k))
         s.configure("Link.TLabel", background=c["panel"], foreground=c["accent"],
@@ -850,53 +869,117 @@ class App(tk.Tk):
 
     def _owned_summary(self):
         """'Matched:' then the consoles four to a line, so it doesn't run off the edge."""
-        parts = [f"{CONSOLES[p]['label']}: {len(self.owned(p))}" for p in DEFAULT_CONSOLE_ORDER]
+        parts = [f"{CONSOLES[p]['label']}: {len(self.owned(p))}"
+                 for row in self._console_layout() for p in row]
         lines = ["   ".join(parts[i:i + 4]) for i in range(0, len(parts), 4)]
         return "Matched games\n" + "\n".join(lines)
 
     def console(self):
         return CONSOLES[self.platform]
 
+    def _console_layout(self):
+        """[[top row], [bottom row]] of console keys: the user's arrangement, with any
+        console it doesn't mention (new ones) added where the default layout has it."""
+        saved = self.settings.get(LAYOUT_KEY)
+        if not saved:
+            return [list(r) for r in CONSOLE_ROWS]
+        rows = [[p for p in r if p in CONSOLES] for r in saved[:len(CONSOLE_ROWS)]]
+        rows += [[] for _ in range(len(CONSOLE_ROWS) - len(rows))]
+        placed = {p for r in rows for p in r}
+        for i, r in enumerate(CONSOLE_ROWS):
+            rows[i] += [p for p in r if p not in placed]
+        return rows
+
+    def _build_console_tabs(self, layout):
+        for b in self.platform_btns.values():
+            b.destroy()
+        self.platform_btns, self.btn_row = {}, {}
+        for row, keys in zip(self.console_rows, layout):
+            for p in keys:
+                b = tk.Label(row, text=" " + CONSOLES[p]["label"], image=self.platform_icons[p],
+                             compound="left", padx=int(8 * self.k), pady=int(5 * self.k),
+                             cursor="hand2")
+                b.pack(side="left", padx=(0, 4))
+                b.bind("<ButtonPress-1>", lambda e, k=p: self._tab_press(e, k))
+                b.bind("<B1-Motion>", self._tab_drag)
+                b.bind("<ButtonRelease-1>", self._tab_release)
+                self.platform_btns[p], self.btn_row[p] = b, row
+        if hasattr(self, "font_semi"):  # rebuilt after start-up: style them like before
+            self._style_platform_tabs()
+
+    def _row_keys(self, row):
+        """A row's consoles left to right, in packing order (a tab squeezed off the end
+        of a narrow window reports x = 0, so positions can't be trusted)."""
+        by_widget = {str(b): k for k, b in self.platform_btns.items()}
+        return [by_widget[str(w)] for w in row.pack_slaves() if str(w) in by_widget]
+
+    def _row_nearest(self, y_root):
+        """The console row closest to the pointer's height (so a drop a little above or
+        below a row still lands in it)."""
+        return min(self.console_rows, key=lambda r: abs(
+            r.winfo_rooty() + r.winfo_height() / 2 - y_root))
+
     def _tab_press(self, e, key):
-        self._drag = {"key": key, "x": e.x_root, "moved": False}
+        self._drag = {"key": key, "x": e.x_root, "y": e.y_root, "moved": False}
 
     def _tab_drag(self, e):
-        """Hold and drag a console tab sideways to move it."""
+        """Hold and drag a console tab: a copy follows the pointer and a bar shows where
+        it will go - along its row or into the other one. Nothing moves until it's
+        dropped, so the tabs don't jump around under the pointer."""
         d = getattr(self, "_drag", None)
         if not d:
             return
-        if not d["moved"] and abs(e.x_root - d["x"]) < 8:
-            return
-        d["moved"] = True
-        btn = self.platform_btns[d["key"]]
-        btn.configure(cursor="fleur")
-        order = [k for k, _ in sorted(self.platform_btns.items(),
-                                      key=lambda kv: kv[1].winfo_x())]
-        others = [k for k in order if k != d["key"]]
-        x = e.x_root - self.consoles_row.winfo_rootx()
-        # new slot = how many other tabs have their middle left of the pointer
-        slot = sum(1 for k in others
-                   if self.platform_btns[k].winfo_x() + self.platform_btns[k].winfo_width() / 2 < x)
-        new = others[:slot] + [d["key"]] + others[slot:]
-        if new != order:
-            for k in new:
-                self.platform_btns[k].pack_forget()
-            for k in new:
-                self.platform_btns[k].pack(side="left", padx=(0, 6))
+        if not d["moved"]:
+            if abs(e.x_root - d["x"]) < 8 and abs(e.y_root - d["y"]) < 8:
+                return
+            d["moved"] = True
+            btn = self.platform_btns[d["key"]]
+            c = THEMES[self.theme]
+            btn.configure(cursor="fleur", fg=c["border"])  # dimmed: it's being moved
+            ghost = d["ghost"] = tk.Toplevel(self)
+            ghost.overrideredirect(True)
+            ghost.attributes("-alpha", 0.85)
+            ghost.attributes("-topmost", True)
+            tk.Label(ghost, text=btn.cget("text"), image=self.platform_icons[d["key"]],
+                     compound="left", padx=int(8 * self.k), pady=int(5 * self.k),
+                     bg=c["pick"], fg="#ffffff", font=(self.font_semi, 11)).pack()
+            d["dx"], d["dy"] = e.x_root - btn.winfo_rootx(), e.y_root - btn.winfo_rooty()
+        d["ghost"].geometry(f"+{e.x_root - d['dx']}+{e.y_root - d['dy']}")
+        row = self._row_nearest(e.y_root)
+        others = [k for k in self._row_keys(row) if k != d["key"]]
+        # slot = how many of the row's other tabs have their middle left of the pointer
+        slot = sum(1 for k in others if self.platform_btns[k].winfo_ismapped() and
+                   self.platform_btns[k].winfo_rootx() +
+                   self.platform_btns[k].winfo_width() / 2 < e.x_root)
+        if d.get("target") != (row, slot):
+            d["target"] = (row, slot)
+            for m in self.drop_marks.values():
+                m.pack_forget()
+            mark = self.drop_marks[row]
+            if slot < len(others):
+                mark.pack(side="left", padx=(0, 4), fill="y",
+                          before=self.platform_btns[others[slot]])
+            else:
+                mark.pack(side="left", padx=(0, 4), fill="y")
 
     def _tab_release(self, e):
         d = getattr(self, "_drag", None)
         self._drag = None
         if not d:
             return
-        self.platform_btns[d["key"]].configure(cursor="hand2")
-        if d["moved"]:
-            order = [k for k, _ in sorted(self.platform_btns.items(),
-                                          key=lambda kv: kv[1].winfo_x())]
-            self.settings["console_order"] = order
-            save_settings(self.settings)
-        else:
+        if not d["moved"]:
             self.set_platform(d["key"])  # a plain click switches console
+            return
+        d["ghost"].destroy()
+        for m in self.drop_marks.values():
+            m.pack_forget()
+        row, slot = d.get("target") or (self.btn_row[d["key"]], None)
+        layout = [[k for k in self._row_keys(r) if k != d["key"]] for r in self.console_rows]
+        keys = layout[self.console_rows.index(row)]
+        keys.insert(len(keys) if slot is None else slot, d["key"])
+        self._build_console_tabs(layout)
+        self.settings[LAYOUT_KEY] = layout
+        save_settings(self.settings)
 
     def set_platform(self, p):
         if p == self.platform:
@@ -1089,8 +1172,8 @@ class App(tk.Tk):
 
     def _hack_dates(self):
         """{norm(hack title): date} from every source that dates its hacks: Hackdex
-        (last update), RomhackPlaza (page date), PokéCommunity (thread start) and
-        PokéHarbor (post date) - for tiles LaunchBox and romhacking.net don't date."""
+        (last update), RomhackPlaza (page date) and PokéCommunity (thread start) - for
+        tiles LaunchBox and romhacking.net don't date."""
         cache = self.__dict__.setdefault("_hack_dates_cache", {})
         if self.platform in cache:
             return cache[self.platform]
@@ -1108,8 +1191,6 @@ class App(tk.Tk):
         for fn in (lambda: [(e["title"], e.get("date", "")) for e in sources.plaza_index()
                             if e.get("platform") in plats],
                    lambda: [(e["title"], e.get("date", "")) for e in sources.pc_index()],
-                   lambda: [(e["title"], e.get("date") or e.get("modified", ""))
-                            for e in sources.pokeharbor_index() if e["platform"] in plats],
                    lambda: [(e["title"], sources.hd_date(e)) for e in sources.hackdex_index()
                             if e.get("platform") in plats]):
             try:
@@ -1189,9 +1270,10 @@ class App(tk.Tk):
             score = self._rating_scores()
             games.sort(key=lambda g: (-score.get(g["id"], -1), name(g)))
         else:  # newest / oldest; games without a date go last either way
-            dated = [g for g in games if dates.get(g["id"])]
-            undated = [g for g in games if not dates.get(g["id"])]
-            dated.sort(key=lambda g: (dates[g["id"]], name(g)), reverse=mode == "newest")
+            when = lambda g: dates.get(g["id"]) or g.get("date") or ""  # site tabs' own dates
+            dated = [g for g in games if when(g)]
+            undated = [g for g in games if not when(g)]
+            dated.sort(key=lambda g: (when(g), name(g)), reverse=mode == "newest")
             undated.sort(key=name)
             games[:] = dated + undated
 
@@ -1412,14 +1494,6 @@ class App(tk.Tk):
                         g["cover"], g["cover_id"] = art
             except Exception as ex:
                 log.warning("Hackdex box art unavailable: %s", ex)
-            try:
-                for e in sources.pokeharbor_index():
-                    if e["platform"] in plats and e["base"]:
-                        # only a tile (when no other source has the hack): PokéHarbor's
-                        # downloads are pre-patched ROMs, so nothing of it is in the results
-                        add(e["title"], pokemon_base(e["base"]), "ph", abs(hash(e["url"])))
-            except Exception as ex:
-                log.warning("PokéHarbor list unavailable: %s", ex)
         return tiles
 
     def _games_ready(self, games):
@@ -1440,7 +1514,7 @@ class App(tk.Tk):
     def _fetch_lists(self, platform):
         jobs = [sources.rapatches_index, sources.plaza_index, sources.hackdex_index]
         if "pokemon" in CONSOLES[platform]["tabs"]:
-            jobs += [sources.pc_index, sources.pokeharbor_index]
+            jobs += [sources.pc_index]
         if sources.RA_KEY:
             jobs.append(lambda: sources.ra_games(platform))
         if platform == "snes":
@@ -1507,12 +1581,17 @@ class App(tk.Tk):
 
     def _games_for(self, category, q):
         """The games a tab shows for the current filters and search text."""
+        if self.console().get("disc") and category == "translation":
+            return []  # no translation sources for disc games yet
         games = self.games
         if not self.show_hidden.get():
             hidden = self.hidden()
             if hidden:
                 games = [g for g in games if g["id"] not in hidden]
-        if self.owned_only.get():
+        if self.owned_exact.get():  # just the original games you own - no hacks at all
+            owned = set(self.owned())
+            games = [g for g in games if g["id"] in owned and not is_hack(g)]
+        elif self.owned_only.get():
             owned = set(self.owned())
             keep = library.related_ids(owned, self.games)
             # plus every hack whose base game you own, even when its name doesn't
@@ -1620,7 +1699,8 @@ class App(tk.Tk):
         self._style_tabs()
         self._reset_grid()
         note = ("  ·  the whole archive is shown here, even with \"only games I own\" on"
-                if self.category == "archive" and self.owned_only.get() else "")
+                if self.category == "archive" and (self.owned_only.get() or
+                                                   self.owned_exact.get()) else "")
         self.status.configure(text=f"{len(self.filtered)} games{note}")
         if self.category == "retro" and self.platform not in self._ra and sources.RA_KEY \
                 and not getattr(self, "_ra_error", None):
@@ -1830,8 +1910,19 @@ class App(tk.Tk):
         self._scroll_to(start - (e.delta / 120) * ch * 0.6)
 
     def _scrollbar(self, *args):
-        """Dragging the scrollbar: move straight there, then draw what's visible."""
+        """Dragging the scrollbar: move straight there, then draw what's visible. An
+        arrow click (or holding it) moves a whole row of covers at a time."""
         self._scrolling = False
+        if len(args) == 3 and args[0] == "scroll" and args[2] == "units":
+            total = float(self.canvas.cget("scrollregion").split()[-1] or 0) \
+                if self.canvas.cget("scrollregion") else 0
+            if total > 0:
+                step = int(args[1]) * self._cell()[1]  # one row of tiles per click
+                top = self.canvas.canvasy(0) + step
+                self.canvas.yview_moveto(max(0.0, top / total))
+                self._scroll_target = self.canvas.canvasy(0)
+                self._render()
+                return
         self.canvas.yview(*args)
         self._scroll_target = self.canvas.canvasy(0)
         self._render()
@@ -1853,8 +1944,9 @@ class App(tk.Tk):
 
     def _grid_double(self, e):
         g = self._tile_at(e)
-        if g:
-            self._open_and_find(g)
+        if not g:
+            return
+        self._open_and_find(g)
 
     def _grid_menu(self, e):
         g = self._tile_at(e)
@@ -1911,7 +2003,7 @@ class App(tk.Tk):
                 anchor="w", pady=8)
         elif self.category == "retro" and self.platform not in self._ra:
             ttk.Label(box, text="Loading RetroAchievements sets…").pack(anchor="w")
-        elif self.owned_only.get() and not self.owned():
+        elif (self.owned_only.get() or self.owned_exact.get()) and not self.owned():
             ttk.Label(box, wraplength=wrap, text=(
                 f"No {self.console()['name']} games of yours have been found yet, and "
                 "'Only Show Games I Own' is turned on (Filter menu).")).pack(anchor="w")
@@ -2023,9 +2115,16 @@ class App(tk.Tk):
         m.configure(bg=c["card"], fg=c["fg"], activebackground=c["sel"],
                     activeforeground=c["fg"], bd=0, font=(self.font_reg, 10))
         hid = game["id"] in self.hidden()
+        m.add_command(label="Apply Patch to ROM…", command=lambda: self._menu_apply(game))
         m.add_command(label="Unhide Game" if hid else "Hide Game",
                       command=lambda: self.toggle_hidden(game))
         m.tk_popup(e.x_root, e.y_root)
+
+    def _menu_apply(self, game):
+        """Right-click > Apply Patch to ROM: pick a patch file and apply it to this game."""
+        if self.selected is not game:
+            self.select_game(game)
+        self.apply_local()
 
     def set_show_hidden(self):
         self.settings["show_hidden"] = self.show_hidden.get()
@@ -2350,6 +2449,13 @@ class App(tk.Tk):
                 msg += "  ·  " + "; ".join(errors)
             self.status.configure(text=msg)
 
+        if self.console().get("disc"):  # the patch sources only cover cartridge consoles
+            self.find_btn.configure(state="normal", text="FIND PATCHES")
+            self.results = []
+            self.show_results()
+            self.status.configure(text=f"No patch sources for {self.console()['label']} "
+                                       "games yet")
+            return
         platform = self.platform
         base, hack = self.hack_of(game)
         if hack:
@@ -2594,7 +2700,7 @@ class App(tk.Tk):
                 return
             if result.get("source") in ("Romhacking.net", "RomhackPlaza", "Zeldix", "GitHub",
                                         "archive.org", "romhack.ing", "PokéCommunity",
-                                        "PokéHarbor", "Hackdex"):
+                                        "Hackdex"):
                 self.watch_downloads(self.selected)
             return
         game = self.selected
@@ -2699,6 +2805,21 @@ class App(tk.Tk):
         return self.settings.get("downloads_dir") or os.path.join(os.path.expanduser("~"),
                                                                   "Downloads")
 
+    def console_dir(self, platform):
+        """The console's game library folder from Settings > Console Folders ("" if
+        none), scanned for the games you own."""
+        return self.settings.get("console_dirs", {}).get(platform, {}).get("games", "")
+
+    def scan_folders(self, platform):
+        """Where to look for a console's games: the Scan Games folders plus the
+        console's own library folder from Settings > Console Folders."""
+        folders = list(self.settings.get("rom_folders", []))
+        own = self.console_dir(platform)
+        if own and os.path.normcase(os.path.normpath(own)) not in {
+                os.path.normcase(os.path.normpath(f)) for f in folders}:
+            folders.append(own)
+        return folders
+
     def watch_downloads(self, game, roms=False, hack=None):
         """After opening a download page in the browser, wait for the patch to land in
         the Downloads folder, then apply it automatically. roms=True (Hackdex, which
@@ -2783,26 +2904,35 @@ class App(tk.Tk):
         holding one) that the user downloaded."""
         patch = filedialog.askopenfilename(
             title="Choose the patch you downloaded", initialdir=self.downloads_dir(),
-            filetypes=[("Patches", "*.ips *.bps *.ups *.xdelta *.vcdiff *.zip *.7z *.rar"),
+            filetypes=[("Patches", "*.ips *.bps *.ups *.xdelta *.vcdiff *.ppf *.zip *.7z *.rar"),
                        ("All files", "*.*")])
         if patch:
             self.apply_patch_path(patch, self.selected)
 
     def apply_patch_path(self, patch, game):
         """Apply a patch file (or a .zip/.7z holding one) to the user's ROM."""
+        import tempfile
         try:
-            patches, _folder = sources.extract_patches(patch)
+            # a zip / 7z / rar: only its patch files come out, into a temp folder of our
+            # own - nothing is extracted next to it or anywhere else on the drive
+            patches, _folder = sources.extract_patches(
+                patch, into=tempfile.mkdtemp(prefix="vibepatcher_patch_"))
         except Exception as e:
             self._error(str(e))
             return
         if not patches:
-            self._error("No IPS/UPS/BPS/xdelta patch was found in that file.")
+            self._error("No IPS/UPS/BPS/xdelta/PPF patch was found in that file.")
             return
         patch = patches[0] if len(patches) == 1 else self._pick_patch(patches)
         if not patch:
             return
         rom = self._choose_rom(game)
         if not rom:
+            return
+        name = hack_name(patch, {"title": game["name"]}, (self.hack_of(game)[0] or game)["name"],
+                         self.settings.get("name_patch_only", True))
+        if self.console().get("disc"):
+            self._patch_disc(rom, patch, name)
             return
         original = rom
         try:
@@ -2813,10 +2943,9 @@ class App(tk.Tk):
         ext = os.path.splitext(rom)[1]
         if ext.lower() not in self.console()["exts"]:
             ext = self.console()["out"]
-        name = hack_name(patch, {"title": game["name"]}, (self.hack_of(game)[0] or game)["name"],
-                         self.settings.get("name_patch_only", True))
         result = self._current_result() or {}
         msu_result = result.get("category") == "msu1" or self.category == "msu1"
+        # next to the original ROM
         where = os.path.dirname(original)
         if msu_result:  # MSU-1 always gets its own folder
             where = self._new_msu_folder(original, sources._result_name(result) if result
@@ -2828,6 +2957,51 @@ class App(tk.Tk):
             self._error(str(e))
             return
         self._finish(msg, out, msu=msu_result, original=None if msu_result else original)
+
+    DISC_IMAGES = (".cue", ".gdi", ".chd", ".cso", ".iso", ".bin", ".img", ".pbp", ".cdi")
+
+    def _patch_disc(self, image, patch, name):
+        """Patch a disc game (BIN/CUE, GDI, ISO, CHD, CSO - or a .zip/.7z holding one)
+        in the background: big files, and CHD / CSO need unpacking first."""
+        import tempfile
+        import zipfile
+        import archive_tools
+        import discpatch
+        original = image
+        where = os.path.dirname(original)
+        self.status.configure(text=f"Patching {os.path.basename(original)}…")
+
+        def work():
+            tmp = None
+            try:
+                img = original
+                if img.lower().endswith(library.ARCHIVES):  # unpack the whole disc set
+                    tmp = tempfile.mkdtemp(prefix="vibepatcher_disc_")
+                    self.set_status("Unpacking the archive…")
+                    if img.lower().endswith(".zip"):
+                        with zipfile.ZipFile(img) as z:
+                            z.extractall(tmp)
+                    else:
+                        archive_tools.extract(img, tmp)
+                    found = [os.path.join(r, f) for r, _d, fs in os.walk(tmp) for f in fs]
+                    # a .cue / .gdi first (it names the tracks), then a single image file
+                    found.sort(key=lambda p: next((i for i, e in enumerate(self.DISC_IMAGES)
+                                                   if p.lower().endswith(e)), 99))
+                    if not found or not found[0].lower().endswith(self.DISC_IMAGES):
+                        raise PatchError("That archive doesn't contain a disc image.")
+                    img = found[0]
+                os.makedirs(where, exist_ok=True)
+                out_name = os.path.splitext(os.path.basename(
+                    unique_path(os.path.join(where, name + ".iso"), avoid=original)))[0]
+                return discpatch.patch_disc(img, patch, where, out_name, self.set_status)
+            finally:
+                if tmp:
+                    shutil.rmtree(tmp, ignore_errors=True)
+
+        def done(res):
+            out, msg = res
+            self._finish(msg, out, original=original)
+        self.run_bg(work, done)
 
     def _tidy_download(self, folder, msu=False):
         """With 'Save ROM patches' off, remove what was downloaded once patching is done.
@@ -2844,14 +3018,15 @@ class App(tk.Tk):
         rel = os.path.relpath(target, root).split(os.sep)[0]
         shutil.rmtree(os.path.join(root, rel), ignore_errors=True)
 
-    def _add_history(self, out):
+    def _add_history(self, out, game=None, platform=None, source=None):
         """Remember every patched ROM for Settings > History (newest first, max 500)."""
         import datetime
-        game = self.selected or {}
+        game = game or self.selected or {}
         hist = self.settings.get("history", [])
         hist.insert(0, {"date": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
-                        "console": self.console()["label"], "game": game.get("name", ""),
-                        "rom": os.path.basename(out), "path": out})
+                        "console": CONSOLES[platform or self.platform]["label"],
+                        "game": game.get("name", ""), "rom": os.path.basename(out),
+                        "path": out, **({"source": source} if source else {})})
         self.settings["history"] = hist[:500]
         save_settings(self.settings)
 
@@ -2947,7 +3122,8 @@ class App(tk.Tk):
                 dest = os.path.join(os.path.dirname(original), f"{name} ({n})")
             shutil.move(pack, dest)
             return os.path.join(dest, os.path.basename(out))
-        if not msu and self.settings.get("zip_output", False):
+        if not msu and self.settings.get("zip_output", False) and \
+                not self.console().get("disc"):  # (a disc is several files, and huge)
             import zipfile
             zpath = unique_path(os.path.splitext(out)[0] + ".zip", avoid=original or "")
             # plain Deflate at the default level: opens everywhere, rarely trips anything
@@ -3111,10 +3287,17 @@ class App(tk.Tk):
                 return True
         return False
 
-    def set_owned_only(self):
+    def set_owned_only(self, which=None):
+        """The two "games I own" filters: just the games ("exact"), or with their hacks.
+        Turning one on turns the other off."""
+        if which == "exact" and self.owned_exact.get():
+            self.owned_only.set(False)
+        elif which != "exact" and self.owned_only.get():
+            self.owned_exact.set(False)
         self.settings["owned_only"] = self.owned_only.get()
+        self.settings["owned_exact"] = self.owned_exact.get()
         save_settings(self.settings)
-        if self.owned_only.get() and not self.owned():
+        if (self.owned_only.get() or self.owned_exact.get()) and not self.owned():
             messagebox.showinfo("No games scanned yet", "Add your ROM folder in "
                                 "Settings → My games and click Scan first.")
         self.apply_filter()
@@ -3191,7 +3374,8 @@ class App(tk.Tk):
         self.res_desc.configure(text="")
         self.apply_btn.configure(state="disabled")
         for i, r in enumerate(self.shown_results):
-            self.res_tree.insert("", "end", iid=str(i), text=r["title"], values=(r["source"],))
+            self.res_tree.insert("", "end", iid=str(i), text=r["title"],
+                                 values=(r["source"],))
         self._style_tabs()
 
     # ---------------- settings ----------------
@@ -3208,7 +3392,8 @@ class App(tk.Tk):
         book = ttk.Notebook(outer, style="Settings.TNotebook")
         book.pack(fill="both", expand=True)
         pages = {}
-        for name in ("General", "Appearance", "Accounts", "Folders", "History", "About"):
+        for name in ("General", "Appearance", "Accounts", "Folders", "Console Folders",
+                     "History", "About"):
             pages[name] = ttk.Frame(book, style="Panel.TFrame", padding=(14, 6, 14, 14))
             book.add(pages[name], text=f"  {name}  ")
         tab = tab or self.settings.get("settings_tab", "General")
@@ -3385,6 +3570,34 @@ class App(tk.Tk):
                 bdl_var.set(d)
         ttk.Button(row, text="Browse…", command=browse_bdl).pack(side="left", padx=6)
 
+        # one game library folder per console: scanned for your games
+        frm = pages["Console Folders"]
+        ttk.Label(frm, text="Your game library folder for each console. Vibe Patcher scans "
+                            "these to show the games you own, and saves each patched ROM "
+                            "next to the original game.",
+                  style="PanelMuted.TLabel",
+                  wraplength=int(440 * self.k)).pack(anchor="w", pady=(6, 0))
+        console_vars = {}
+        order = [p for row in self._console_layout() for p in row]  # as the tabs are
+        heading("Console game folders")
+        grid = ttk.Frame(frm, style="Panel.TFrame")
+        grid.pack(anchor="w", fill="x")
+        for i, p in enumerate(order):
+            var = console_vars[p] = tk.StringVar(value=self.console_dir(p))
+            ttk.Label(grid, text=CONSOLES[p]["label"], style="Panel.TLabel").grid(
+                row=i, column=0, sticky="w", padx=(0, 8), pady=2)
+            ttk.Entry(grid, textvariable=var, width=36).grid(row=i, column=1, pady=2)
+
+            def browse_console(var=var):
+                d = filedialog.askdirectory(parent=win,
+                                            initialdir=var.get() or self.downloads_dir())
+                if d:
+                    var.set(d)
+            ttk.Button(grid, text="Browse…", command=browse_console).grid(
+                row=i, column=2, padx=(6, 0), pady=2)
+            ttk.Button(grid, text="Clear", command=lambda var=var: var.set("")).grid(
+                row=i, column=3, padx=(4, 0), pady=2)
+
         frm = pages["General"]
         heading("Updates")
         upd_var = tk.BooleanVar(value=self.settings.get("update_check", True))
@@ -3434,13 +3647,8 @@ class App(tk.Tk):
         ttk.Label(frm, image=self._about_logo, style="Panel.TLabel").pack(anchor="w",
                                                                           pady=(10, 14))
         heading("Credits")
-        row = ttk.Frame(frm, style="Panel.TFrame")
-        row.pack(anchor="w")
-        ttk.Label(row, text="Created by ", style="Panel.TLabel").pack(side="left")
-        gh = ttk.Label(row, text="immaculatevibes2025", style="Link.TLabel", cursor="hand2")
-        gh.pack(side="left")
-        gh.bind("<Button-1>", lambda e: open_in_browser("https://github.com/immaculatevibes2025"))
-        ttk.Label(row, text=" on GitHub", style="Panel.TLabel").pack(side="left")
+        ttk.Label(frm, text="Created by immaculatevibes2025",
+                  style="Panel.TLabel").pack(anchor="w")
         ttk.Label(frm, text="With contributions from Claude (Anthropic)",
                   style="Panel.TLabel").pack(anchor="w", pady=(4, 0))
         heading("Version")
@@ -3448,13 +3656,13 @@ class App(tk.Tk):
 
         # ---- History: every patched ROM, newest first ----
         frm = pages["History"]
-        heading("Patched ROMs")
+        heading("Patched ROMs and downloads")
         hist_box = ttk.Frame(frm, style="Panel.TFrame")
         hist_box.pack(fill="both", expand=True)
         hist = ttk.Treeview(hist_box, columns=("console", "game", "rom"), show="headings",
                             height=12)
         for col, title, w in (("console", "Console", 90), ("game", "Game", 190),
-                              ("rom", "Patched ROM", 260)):
+                              ("rom", "File", 260)):
             hist.heading(col, text=title)
             hist.column(col, width=int(w * self.k), anchor="w")
         hist_scroll = ttk.Scrollbar(hist_box, orient="vertical", command=hist.yview)
@@ -3466,7 +3674,8 @@ class App(tk.Tk):
             for i, e in enumerate(self.settings.get("history", [])):
                 hist.insert("", "end", iid=str(i),
                             values=(e.get("console", ""), e.get("game", ""),
-                                    f"{e.get('rom', '')}   ({e.get('date', '')})"))
+                                    f"{e.get('rom', '')}   ({e.get('date', '')}"
+                                    + ")"))
         fill_history()
 
         def open_entry(_e=None):
@@ -3483,8 +3692,8 @@ class App(tk.Tk):
                   style="PanelMuted.TLabel").pack(anchor="w", pady=(4, 0))
 
         def clear_history():
-            if messagebox.askyesno("Clear history", "Clear the list of patched ROMs? "
-                                   "(The ROM files themselves are kept.)", parent=win):
+            if messagebox.askyesno("Clear history", "Clear the list of patched ROMs and "
+                                   "downloads? (The files themselves are kept.)", parent=win):
                 self.settings["history"] = []
                 save_settings(self.settings)
                 fill_history()
@@ -3506,6 +3715,12 @@ class App(tk.Tk):
             sources.GITHUB_TOKEN = self.settings["github_token"]
             self.settings["download_dir"] = dl_var.get().strip()
             self.settings["downloads_dir"] = bdl_var.get().strip()
+            before = {p: self.console_dir(p) for p in CONSOLES}
+            self.settings["console_dirs"] = {p: {"games": var.get().strip()}
+                                             for p, var in console_vars.items()
+                                             if var.get().strip()}
+            if before != {p: self.console_dir(p) for p in CONSOLES}:
+                self.after(500, lambda: self._scan_on_start(force=True))  # new games: tick
             self.settings["msu_folder"] = msu_var.get()
             self.settings["zip_output"] = zip_var.get()
             self.settings["done_popup"] = done_var.get()
@@ -3529,7 +3744,7 @@ class App(tk.Tk):
 
     def identify_roms(self):
         """Read every owned ROM once (cached) and look it up in No-Intro by checksum."""
-        owned = {p: self.owned(p) for p in CONSOLES}
+        owned = {p: self.owned(p) for p in PATCH_CONSOLES}
 
         def done(ids):
             self._rom_ids = ids
@@ -3753,15 +3968,17 @@ class App(tk.Tk):
         win.grab_set()
         win.focus_set()
 
-    def _scan_on_start(self):
-        """Quietly rescan the ROM folders at start-up so new games get their tick."""
-        folders = self.settings.get("rom_folders", [])
-        if not self.settings.get("scan_on_start", True) or not folders:
+    def _scan_on_start(self, force=False):
+        """Quietly rescan the ROM folders (and Console Folders) at start-up so new games
+        get their tick. force: rescan now whatever the start-up setting says."""
+        if not force and not self.settings.get("scan_on_start", True):
+            return
+        if not any(self.scan_folders(p) for p in CONSOLES):
             return
 
         def work():
-            return {p: library.scan(folders, covers.load_games(p) or [], platform=p)
-                    for p in CONSOLES}
+            return {p: library.scan(self.scan_folders(p), covers.load_games(p) or [],
+                                    platform=p) for p in CONSOLES}
 
         def done(found):
             new = sum(len(set(found[p]) - set(self.owned(p))) for p in found)
@@ -3787,7 +4004,9 @@ class App(tk.Tk):
         frm.pack(fill="both", expand=True)
         ttk.Label(frm, text="Scan Games", style="Title.TLabel").pack(anchor="w")
         ttk.Label(frm, text="Folders with your ROMs, e.g. SNES: .sfc / .smc, GBA: .gba, "
-                            "Genesis: .md / .bin, or .zip / .7z. Subfolders are scanned too. "
+                            "Genesis: .md / .bin, PS1 / Saturn / Sega CD: .cue / .chd / .iso, "
+                            "Dreamcast: .gdi / .chd / .cdi, PS2 / PSP: .iso / .cso, "
+                            "GameCube: .iso / .rvz, or .zip / .7z. Subfolders are scanned too. "
                             "Games you own get a green tick.",
                   style="PanelMuted.TLabel", wraplength=int(460 * self.k)).pack(anchor="w",
                                                                                pady=(4, 8))
@@ -3826,17 +4045,20 @@ class App(tk.Tk):
             save_folders()
 
         def scan_now():
-            if not folders:
-                messagebox.showinfo("No folders", "Add a ROM folder first.", parent=win)
+            save_folders()  # (scan_folders reads them from the settings)
+            if not any(self.scan_folders(p) for p in CONSOLES):
+                messagebox.showinfo("No folders", "Add a ROM folder first, or set your "
+                                    "game folders in Settings → Console Folders.", parent=win)
                 return
             owned_lbl.configure(text="Scanning…")
             scan_btn.configure(state="disabled")
 
             def work():
                 found = {}
-                for p in CONSOLES:
+                for p in CONSOLES:  # disc consoles too: their games are matched by name
                     games = covers.load_games(p) or []
-                    found[p] = library.scan(folders, games, self.set_status, platform=p)
+                    found[p] = library.scan(self.scan_folders(p), games, self.set_status,
+                                            platform=p)
                 return found
 
             def done(found):
@@ -3868,21 +4090,23 @@ class App(tk.Tk):
                                                                             pady=(4, 0))
         ttk.Button(frm, text="Close", command=win.destroy).pack(anchor="e", pady=(12, 0))
 
-    def _pick_patch(self, patches):
+    def _pick_patch(self, patches, names=None, title="Choose a patch",
+                    intro="This download contains multiple patches:", button="Use this patch"):
+        """Ask which of several items to use (patches by default); None if cancelled."""
         win = tk.Toplevel(self)
-        win.title("Choose a patch")
+        win.title(title)
         win.configure(bg=THEMES[self.theme]["panel"])
         win.transient(self)
         win.resizable(True, True)
         win.minsize(int(360 * self.k), int(220 * self.k))
-        ttk.Label(win, text="This download contains multiple patches:",
+        ttk.Label(win, text=intro,
                   style="Panel.TLabel", padding=10).pack(anchor="w")
         box = ttk.Frame(win, style="Panel.TFrame")
         box.pack(padx=10, fill="both", expand=True)
         tree = ttk.Treeview(box, show="tree", height=min(12, len(patches)))
         tree.column("#0", width=int(480 * self.k))
         for i, p in enumerate(patches):
-            tree.insert("", "end", iid=str(i), text=os.path.basename(p))
+            tree.insert("", "end", iid=str(i), text=names[i] if names else os.path.basename(p))
         tree.selection_set("0")
         scroll = ttk.Scrollbar(box, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=scroll.set)
@@ -3893,7 +4117,8 @@ class App(tk.Tk):
         def ok():
             choice["p"] = patches[int(tree.selection()[0])]
             win.destroy()
-        ttk.Button(win, text="Use this patch", style="Accent.TButton",
+        tree.bind("<Double-1>", lambda e: ok())
+        ttk.Button(win, text=button, style="Accent.TButton",
                    command=ok).pack(pady=10)
         win.grab_set()
         self.wait_window(win)
