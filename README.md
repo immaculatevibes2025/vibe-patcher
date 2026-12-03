@@ -86,17 +86,18 @@ Your keys stay on your PC, and your archive.org password is never saved.
 
 ## Screenshots
 
-**Your library.** Pick a game to see its patches in the side panel.
+**Your library.** Pick a game to see its patches in the side panel. Games you own
+get a green tick.
 
 ![Vibe Patcher game library and patch panel](screenshots/vibe_patcher_1.jpg)
+
+**Disc consoles** like the PlayStation sit on the second row of console tabs.
+
+![Vibe Patcher PlayStation library](screenshots/vibe_patcher_3.jpg)
 
 **Pokémon hacks** have a tab of their own.
 
 ![Vibe Patcher Pokémon section](screenshots/vibe_patcher_2.jpg)
-
-**MSU-1 packs** for SNES games.
-
-![Vibe Patcher MSU-1 section](screenshots/vibe_patcher_4.jpg)
 
 ## Getting started
 
